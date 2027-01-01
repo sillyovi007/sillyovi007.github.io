@@ -74,14 +74,15 @@ function findOrders(text) {
 }
 
 // সাদা-কালো করা, ডার্ক মোডের ছবি উল্টে দেওয়া, ছোট ছবি বড় করা
-function prepare(img, width) {
+function prepare(img, width, box) {
   const s = Math.min(width / img.naturalWidth, 7000 / img.naturalHeight);
+  const top = box ? box[0] * img.naturalHeight : 0, high = box ? (box[1] - box[0]) * img.naturalHeight : img.naturalHeight;
   const c = document.createElement('canvas');
-  c.width = Math.round(img.naturalWidth * s); c.height = Math.round(img.naturalHeight * s);
+  c.width = Math.round(img.naturalWidth * s); c.height = Math.round(high * s);
   const x = c.getContext('2d', { willReadFrequently: true });
   x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height);
   x.imageSmoothingQuality = 'high';
-  x.drawImage(img, 0, 0, c.width, c.height);
+  x.drawImage(img, 0, top, img.naturalWidth, high, 0, 0, c.width, c.height);
   const p = x.getImageData(0, 0, c.width, c.height), a = p.data;
   let sum = 0;
   for (let i = 0; i < a.length; i += 4) {
@@ -91,6 +92,14 @@ function prepare(img, width) {
   if (sum / (a.length / 4) < 110) for (let i = 0; i < a.length; i += 4) a[i] = a[i + 1] = a[i + 2] = 255 - a[i];
   x.putImageData(p, 0, 0);
   return c;
+}
+
+// নম্বরের লাইন ও তার পরের লাইন ছবির কোথায় (উপর থেকে কত ভাগে)
+function orderBoxes(lines, c) {
+  return lines.filter(l => /[GC6]\s?P\s?A/.test(l.text)).map(l => {
+    const h = l.bbox.y1 - l.bbox.y0;
+    return [Math.max(0, l.bbox.y0 - h) / c.height, Math.min(c.height, l.bbox.y1 + h * 2.2) / c.height];
+  });
 }
 
 async function copy(t) {
@@ -107,9 +116,27 @@ async function handle(file) {
   let worker;
   try { worker = await getWorker(); }
   catch (e) { p.textContent = 'ছবি পড়ার অংশ লোড হয়নি। ইন্টারনেট দেখে আবার ছবি দিন।'; return []; }
-  const runs = [];
+  let runs = [];
   try {
-    for (const width of [1400, 1900]) runs.push(findOrders((await worker.recognize(prepare(img, width))).data.text));
+    // ১) পুরো ছবি ছোট করে একবার, ২) শুধু নম্বরের অংশ বড় করে মিলিয়ে দেখা
+    const small = prepare(img, 800);
+    const first = (await worker.recognize(small)).data;
+    const found = findOrders(first.text);
+    if (found.length) {
+      const again = [];
+      for (const box of orderBoxes(first.lines, small)) again.push(...findOrders((await worker.recognize(prepare(img, 1300, box))).data.text));
+      runs = [found, again];
+    }
+    // না পেলে বা না মিললে বড় করে পুরো ছবি পড়া
+    if (!found.length || !found.every(i => runs[1].includes(i))) {
+      const big = findOrders((await worker.recognize(prepare(img, 1400))).data.text);
+      const agreed = runs.length ? big.filter(i => runs.flat().includes(i)) : [];
+      if (agreed.length && agreed.length >= found.length) runs = [agreed];
+      else {
+        if (!runs.length) runs.push(findOrders((await worker.recognize(prepare(img, 1900))).data.text));
+        runs.push(big);
+      }
+    }
   } catch (e) { p.textContent = 'ছবিটি পড়া গেল না। আবার চেষ্টা করুন।'; return []; }
   const ids = [...new Set(runs.flat())];
   if (!ids.length) { p.textContent = 'GPA নম্বর পাওয়া যায়নি। পুরো নম্বর দেখা যায় এমন পরিষ্কার স্ক্রিনশট দিন।'; return []; }
