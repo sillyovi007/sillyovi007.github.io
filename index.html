@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>অর্ডার নম্বর কপি</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;600;700&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:#fff;--ink:#14211c;--soft:#54635c;--line:#b9c6bf;--hi:#00e08a}
+@media(prefers-color-scheme:dark){:root{--bg:#101613;--ink:#eef5f1;--soft:#a9b8b0;--line:#46544d}}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.6 "Hind Siliguri","Noto Sans Bengali",sans-serif}
+.w{max-width:680px;margin:auto;padding:0 16px}
+header{background:var(--hi);color:#0b1f16;padding:32px 0}
+h1{font-size:34px;line-height:1.2;margin:0 0 6px}
+header p{margin:0 0 18px}
+button{font:inherit;font-weight:700;min-height:48px;border-radius:10px;border:0;cursor:pointer}
+:focus-visible{outline:3px solid #2f6bff;outline-offset:2px}
+#pick{width:100%;min-height:150px;background:#fff;color:#0b1f16;border:2px dashed #0b1f16;font-size:21px}
+main{padding-top:20px;padding-bottom:48px}
+#status{min-height:1.6em;margin:0 0 12px;font-weight:600}
+article{display:grid;grid-template-columns:84px 1fr;gap:16px;border-top:1px solid var(--line);padding:18px 0}
+article img{width:84px;height:130px;object-fit:cover;object-position:top;border-radius:8px;border:1px solid var(--line)}
+.num{font:700 20px/1.4 ui-monospace,Menlo,Consolas,monospace;margin:0 0 8px;overflow-wrap:anywhere;user-select:all;-webkit-user-select:all}
+.copy{background:var(--ink);color:var(--bg);width:100%}
+.warn{margin:0 0 8px;font-weight:600}
+.soft{color:var(--soft);font-size:15px}
+</style>
+</head>
+<body>
+<header><div class="w">
+<h1>অর্ডার নম্বর কপি</h1>
+<p>Google Play রসিদের স্ক্রিনশট দিন, GPA নম্বর নিজে থেকেই কপি হবে।</p>
+<button id="pick" type="button">স্ক্রিনশট দিন</button>
+<input id="file" type="file" accept="image/*" multiple hidden>
+</div></header>
+<main class="w">
+<p id="status" role="status"></p>
+<div id="list"></div>
+<p class="soft">ছবি আপনার ফোনেই পড়া হয়, কোথাও পাঠানো বা জমা রাখা হয় না। ব্যবহারের আগে নম্বরটি ছবির সঙ্গে মিলিয়ে নিন।</p>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const say = t => { $('status').textContent = t; };
+let workerReady = null, queue = Promise.resolve();
+
+function getWorker() {
+  if (!workerReady) {
+    workerReady = (async () => {
+      const w = await Tesseract.createWorker('eng');
+      await w.setParameters({ tessedit_pageseg_mode: '6' });
+      return w;
+    })();
+    workerReady.catch(() => { workerReady = null; });
+  }
+  return workerReady;
+}
+
+// GPA.1234-5678-9012-34567, সাবস্ক্রিপশনে শেষে ..0 থাকতে পারে; নম্বর দুই লাইনে ভাঙা থাকলেও চলবে
+function findOrders(text) {
+  const fix = { O: '0', o: '0', Q: '0', I: '1', l: '1', '|': '1', S: '5', B: '8' };
+  const d = '[0-9OoQIl|SB]', sep = '[\\s.\\-_~\\u2010-\\u2015]*';
+  const re = new RegExp('[GC6]\\s?P\\s?A' + sep + '(' + d + '(?:' + sep + d + '){16})(?![0-9])(\\.\\.\\d+)?', 'g');
+  const out = [];
+  for (const m of text.matchAll(re)) {
+    const n = [...m[1]].map(c => fix[c] || c).join('').replace(/\D/g, '');
+    if (n.length !== 17) continue;
+    const id = `GPA.${n.slice(0, 4)}-${n.slice(4, 8)}-${n.slice(8, 12)}-${n.slice(12)}${m[2] || ''}`;
+    if (!out.includes(id)) out.push(id);
+  }
+  return out;
+}
+
+// সাদা-কালো করা, ডার্ক মোডের ছবি উল্টে দেওয়া, ছোট ছবি বড় করা
+function prepare(img, width) {
+  const s = Math.min(width / img.naturalWidth, 7000 / img.naturalHeight);
+  const c = document.createElement('canvas');
+  c.width = Math.round(img.naturalWidth * s); c.height = Math.round(img.naturalHeight * s);
+  const x = c.getContext('2d', { willReadFrequently: true });
+  x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height);
+  x.imageSmoothingQuality = 'high';
+  x.drawImage(img, 0, 0, c.width, c.height);
+  const p = x.getImageData(0, 0, c.width, c.height), a = p.data;
+  let sum = 0;
+  for (let i = 0; i < a.length; i += 4) {
+    const g = a[i] * .299 + a[i + 1] * .587 + a[i + 2] * .114;
+    a[i] = a[i + 1] = a[i + 2] = g; sum += g;
+  }
+  if (sum / (a.length / 4) < 110) for (let i = 0; i < a.length; i += 4) a[i] = a[i + 1] = a[i + 2] = 255 - a[i];
+  x.putImageData(p, 0, 0);
+  return c;
+}
+
+async function copy(t) {
+  try { await navigator.clipboard.writeText(t); return true; } catch (e) { return false; }
+}
+
+async function handle(file) {
+  const url = URL.createObjectURL(file), img = new Image();
+  const card = document.createElement('article'), body = document.createElement('div');
+  img.alt = 'আপনার দেওয়া স্ক্রিনশট'; img.src = url;
+  const p = document.createElement('p'); p.textContent = 'নম্বর খোঁজা হচ্ছে…';
+  body.append(p); card.append(img, body); $('list').prepend(card);
+  try { await img.decode(); } catch (e) { p.textContent = 'ছবিটি খোলা গেল না।'; return []; }
+  let worker;
+  try { worker = await getWorker(); }
+  catch (e) { p.textContent = 'ছবি পড়ার অংশ লোড হয়নি। ইন্টারনেট দেখে আবার ছবি দিন।'; return []; }
+  const runs = [];
+  try {
+    for (const width of [1400, 1900]) runs.push(findOrders((await worker.recognize(prepare(img, width))).data.text));
+  } catch (e) { p.textContent = 'ছবিটি পড়া গেল না। আবার চেষ্টা করুন।'; return []; }
+  const ids = [...new Set(runs.flat())];
+  if (!ids.length) { p.textContent = 'GPA নম্বর পাওয়া যায়নি। পুরো নম্বর দেখা যায় এমন পরিষ্কার স্ক্রিনশট দিন।'; return []; }
+  const sure = ids.filter(i => runs.every(r => r.includes(i)));
+  body.replaceChildren();
+  if (sure.length < ids.length) {
+    const w = document.createElement('p'); w.className = 'warn';
+    w.textContent = 'নম্বরটি পুরো নিশ্চিত নয়, ছবির সঙ্গে মিলিয়ে তারপর কপি করুন।'; body.append(w);
+  }
+  for (const id of ids) {
+    const n = document.createElement('p'); n.className = 'num'; n.textContent = id;
+    const b = document.createElement('button'); b.className = 'copy'; b.type = 'button'; b.textContent = 'কপি করুন';
+    b.onclick = async () => {
+      b.textContent = await copy(id) ? 'কপি হয়েছে' : 'নম্বর চেপে ধরে কপি করুন';
+      setTimeout(() => { b.textContent = 'কপি করুন'; }, 2000);
+    };
+    body.append(n, b);
+  }
+  return sure.length === ids.length ? ids : [];
+}
+
+function take(files) {
+  const pics = [...files].filter(f => f.type.startsWith('image/'));
+  if (!pics.length) return say('একটি ছবি দিন।');
+  queue = queue.then(async () => {
+    say('ছবি পড়া হচ্ছে, একটু অপেক্ষা করুন…');
+    const all = [];
+    for (const f of pics) for (const id of await handle(f)) if (!all.includes(id)) all.push(id);
+    if (!all.length) return say('');
+    say(await copy(all.join('\n'))
+      ? (all.length > 1 ? 'সব নম্বর কপি হয়েছে।' : 'নম্বর কপি হয়েছে।')
+      : 'নম্বর পাওয়া গেছে। “কপি করুন” চাপুন।');
+  }).catch(() => say('কিছু একটা ভুল হয়েছে। আবার চেষ্টা করুন।'));
+}
+$('pick').onclick = () => $('file').click();
+$('file').onchange = e => { take(e.target.files); e.target.value = ''; };
+addEventListener('paste', e => { if (e.clipboardData?.files.length) take(e.clipboardData.files); });
+addEventListener('dragover', e => e.preventDefault());
+addEventListener('drop', e => { e.preventDefault(); if (e.dataTransfer.files.length) take(e.dataTransfer.files); });
+if (window.Tesseract) getWorker().catch(() => {});
+</script>
+</body>
+</html>
